@@ -1,6 +1,8 @@
 package com.example.arkaproduct.application.service;
 
+import com.example.arkaproduct.application.StockAuditService;
 import com.example.arkaproduct.domain.enums.ProductStatus;
+import com.example.arkaproduct.domain.enums.StockChangeType;
 import com.example.arkaproduct.domain.model.Product;
 import com.example.arkaproduct.domain.port.in.ProductUseCase;
 import com.example.arkaproduct.domain.port.out.ProductRepositoryPort;
@@ -17,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class ProductService implements ProductUseCase {
 
     private final ProductRepositoryPort productRepositoryPort;
+    private final StockAuditService stockAuditService;
 
     @Override
     @Transactional
@@ -51,7 +54,9 @@ public class ProductService implements ProductUseCase {
                 .filter(p -> p.getProductStatus() == ProductStatus.ACTIVE)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
 
-        // Actualiza solo campos editables (ajusta según tu necesidad)
+        Integer oldStockObj = existing.getStock();
+        Integer newStockObj = product.getStock();
+
         existing.setName(product.getName());
         existing.setDescription(product.getDescription());
         existing.setPrice(product.getPrice());
@@ -61,17 +66,26 @@ public class ProductService implements ProductUseCase {
         if (product.getCategory() != null) {
             existing.setCategory(product.getCategory());
         }
-        if (product.getStock() != null) {
-            existing.setStock(product.getStock());
+        if (newStockObj != null) {
+            existing.setStock(newStockObj);
         }
 
-        return productRepositoryPort.save(existing);
+        Product saved = productRepositoryPort.save(existing);
+
+        if (newStockObj != null && oldStockObj != null && !oldStockObj.equals(newStockObj)) {
+            int oldStock = oldStockObj;
+            int newStock = newStockObj;
+            int delta = newStock - oldStock;
+            StockChangeType type = delta >= 0 ? StockChangeType.INCREMENT : StockChangeType.DECREMENT;
+            stockAuditService.recordChange(productId, oldStock, newStock, delta, type, "updateProduct");
+        }
+
+        return saved;
     }
 
     @Override
     @Transactional
     public void deleteProductById(Long id) {
-        // Soft delete: si no existe/activo, 404 para coherencia REST
         Product existing = productRepositoryPort.findById(id)
                 .filter(p -> p.getProductStatus() == ProductStatus.ACTIVE)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
@@ -90,12 +104,17 @@ public class ProductService implements ProductUseCase {
                 .filter(p -> p.getProductStatus() == ProductStatus.ACTIVE)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
 
-        Integer current = Optional.ofNullable(product.getStock()).orElse(0);
-        if (current < quantity) {
+        int oldStock = Optional.ofNullable(product.getStock()).orElse(0);
+        if (oldStock < quantity) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient stock");
         }
-        product.setStock(current - quantity);
+        int newStock = oldStock - quantity;
+        product.setStock(newStock);
         productRepositoryPort.save(product);
+
+        stockAuditService.recordChange(
+                productId, oldStock, newStock, -quantity, StockChangeType.DECREMENT, "decrementStock"
+        );
     }
 
     @Override
@@ -108,9 +127,14 @@ public class ProductService implements ProductUseCase {
                 .filter(p -> p.getProductStatus() == ProductStatus.ACTIVE)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
 
-        Integer current = Optional.ofNullable(product.getStock()).orElse(0);
-        product.setStock(current + quantity);
+        int oldStock = Optional.ofNullable(product.getStock()).orElse(0);
+        int newStock = oldStock + quantity;
+        product.setStock(newStock);
         productRepositoryPort.save(product);
+
+        stockAuditService.recordChange(
+                productId, oldStock, newStock, quantity, StockChangeType.INCREMENT, "incrementStock"
+        );
     }
 
     @Override
@@ -122,5 +146,4 @@ public class ProductService implements ProductUseCase {
                 .map(p -> Optional.ofNullable(p.getStock()).orElse(0) >= quantity)
                 .orElse(false);
     }
-    
 }
