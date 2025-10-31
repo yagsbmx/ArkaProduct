@@ -11,12 +11,6 @@ import com.example.arkaproduct.infraestructure.web.dto.ProductResponseDto;
 import com.example.arkaproduct.infraestructure.web.dto.StockMovementResponseDto;
 import com.example.arkaproduct.infraestructure.web.mapper.ProductDtoMapper;
 import jakarta.validation.Valid;
-import java.io.File;
-import java.nio.file.Files;
-import java.time.LocalDate;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.data.domain.PageRequest;
@@ -24,16 +18,17 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/products")
@@ -58,8 +53,8 @@ public class ProductController {
     public ResponseEntity<ProductResponseDto> getProductById(@PathVariable("id") Long id) {
         Optional<Product> maybe = useCase.getProductById(id);
         return maybe
-            .map(p -> ResponseEntity.ok(mapper.domainToResponse(p)))
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
+                .map(p -> ResponseEntity.ok(mapper.domainToResponse(p)))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
     }
 
     @GetMapping
@@ -105,8 +100,8 @@ public class ProductController {
 
     @GetMapping("/{id}/stock-movements")
     public ResponseEntity<?> listMovements(@PathVariable("id") Long id,
-                                           @RequestParam(defaultValue = "0") int page,
-                                           @RequestParam(defaultValue = "20") int size) {
+                                           @RequestParam(name = "page", defaultValue = "0") int page,
+                                           @RequestParam(name = "size", defaultValue = "20") int size) {
         var product = productRepo.findById(id).orElseThrow();
         var pageRes = movementRepo.findByProduct(product, PageRequest.of(page, size))
                 .map(m -> new StockMovementResponseDto(
@@ -123,17 +118,35 @@ public class ProductController {
     }
 
     @GetMapping("/reports/low-stock/csv")
-    public ResponseEntity<FileSystemResource> getLowStockCsv() throws Exception {
-        File latest = latestFile("csv");
-        if (latest == null) latest = lowStockReportService.generateCsv(LocalDate.now());
+    public ResponseEntity<FileSystemResource> getLowStockCsv(
+            @RequestParam(name = "force", defaultValue = "false") boolean force) throws Exception {
+
+        ensureReportsDir();
+        File latest = force ? null : latestFile("csv");
+        if (latest == null || isStale(latest)) {
+            latest = lowStockReportService.generateCsv(LocalDate.now());
+        }
         return serve(latest, "text/csv");
     }
 
     @GetMapping("/reports/low-stock/pdf")
-    public ResponseEntity<FileSystemResource> getLowStockPdf() throws Exception {
-        File latest = latestFile("pdf");
-        if (latest == null) latest = lowStockReportService.generatePdf(LocalDate.now());
+    public ResponseEntity<FileSystemResource> getLowStockPdf(
+            @RequestParam(name = "force", defaultValue = "false") boolean force) throws Exception {
+
+        ensureReportsDir();
+        File latest = force ? null : latestFile("pdf");
+        if (latest == null || isStale(latest)) {
+            latest = lowStockReportService.generatePdf(LocalDate.now());
+        }
         return serve(latest, "application/pdf");
+    }
+
+
+    private void ensureReportsDir() throws Exception {
+        File dir = new File(props.getReportsDir());
+        if (!dir.exists()) {
+            Files.createDirectories(dir.toPath());
+        }
     }
 
     private File latestFile(String ext) throws Exception {
@@ -144,6 +157,13 @@ public class ProductController {
                 .map(java.nio.file.Path::toFile)
                 .max(Comparator.comparingLong(File::lastModified))
                 .orElse(null);
+    }
+
+    private boolean isStale(File f) {
+        LocalDate fileDay = Instant.ofEpochMilli(f.lastModified())
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate();
+        return !LocalDate.now().equals(fileDay);
     }
 
     private ResponseEntity<FileSystemResource> serve(File f, String contentType) {
